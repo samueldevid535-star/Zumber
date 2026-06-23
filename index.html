@@ -1,0 +1,404 @@
+"><!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Minecraft - Movimento Fluido</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #87CEEB;
+            font-family: 'Courier New', monospace;
+            user-select: none;
+            touch-action: none;
+        }
+        #ui {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            color: white;
+            text-shadow: 2px 2px 0px #000;
+            pointer-events: none;
+            z-index: 10;
+            font-size: 14px;
+        }
+        #crosshair {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: 20px;
+            height: 20px;
+            transform: translate(-50%, -50%);
+            color: white;
+            font-size: 24px;
+            pointer-events: none;
+            z-index: 5;
+            text-shadow: 1px 1px 1px black;
+        }
+        #joystick-zone {
+            position: absolute;
+            bottom: 40px;
+            left: 40px;
+            width: 110px;
+            height: 110px;
+            background: rgba(0, 0, 0, 0.4);
+            border: 3px solid #fff;
+            border-radius: 50%;
+            z-index: 100;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+        #joystick-knob {
+            width: 45px;
+            height: 45px;
+            background: #fff;
+            border-radius: 50%;
+        }
+        #jump-btn {
+            position: absolute;
+            bottom: 40px;
+            right: 40px;
+            width: 70px;
+            height: 70px;
+            background: rgba(0, 0, 0, 0.4);
+            border: 3px solid #fff;
+            border-radius: 50%;
+            color: white;
+            font-weight: bold;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            z-index: 100;
+            cursor: pointer;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui">
+        <h3 style="margin: 0 0 5px 0;">MINECRAFT JS-EDITION</h3>
+        <p style="margin: 0;"><b>X/Z:</b> <span id="pos">0, 0</span> | <b>FPS:</b> <span id="fps">90</span></p>
+        <p style="margin: 5px 0 0 0; font-size: 12px; color: #aaa;">Arraste o ecrã para olhar ao redor.<br>Clique Esquerdo: Quebrar | Clique Direito: Criar</p>
+    </div>
+    
+    <div id="crosshair">+</div>
+    <div id="joystick-zone"><div id="joystick-knob"></div></div>
+    <div id="jump-btn">PULAR</div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+    <script>
+        // --- 1. CONFIGURAÇÃO DA CENA ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x78A7FF);
+        scene.fog = new THREE.FogExp2(0x78A7FF, 0.035);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        
+        const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        document.body.appendChild(renderer.domElement);
+
+        // --- 2. TEXTURAS PROCEDURAIS ---
+        function createMinecraftTexture(baseColorHex, noiseIntensity) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 16; canvas.height = 16;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = baseColorHex;
+            ctx.fillRect(0, 0, 16, 16);
+            for (let x = 0; x < 16; x++) {
+                for (let y = 0; y < 16; y++) {
+                    if (Math.random() > 0.5) {
+                        ctx.fillStyle = `rgba(0,0,0,${Math.random() * noiseIntensity})`;
+                        ctx.fillRect(x, y, 1, 1);
+                    }
+                }
+            }
+            const texture = new THREE.CanvasTexture(canvas);
+            texture.magFilter = THREE.NearestFilter;
+            texture.minFilter = THREE.NearestFilter;
+            return texture;
+        }
+
+        const texGramaTopo = createMinecraftTexture('#5b8731', 0.15);
+        const texGramaLado = createMinecraftTexture('#72563a', 0.1);
+        const texTerra = createMinecraftTexture('#866043', 0.15);
+        const texTroncoLado = createMinecraftTexture('#6b533d', 0.2);
+        const texFolhas = createMinecraftTexture('#3b6424', 0.25);
+
+        const matGramaCubo = [
+            new THREE.MeshLambertMaterial({ map: texGramaLado }),
+            new THREE.MeshLambertMaterial({ map: texGramaLado }),
+            new THREE.MeshLambertMaterial({ map: texGramaTopo }),
+            new THREE.MeshLambertMaterial({ map: texTerra }),
+            new THREE.MeshLambertMaterial({ map: texGramaLado }),
+            new THREE.MeshLambertMaterial({ map: texGramaLado })
+        ];
+        const matTerra = new THREE.MeshLambertMaterial({ map: texTerra });
+        const matTronco = new THREE.MeshLambertMaterial({ map: texTroncoLado });
+        const matFolhas = new THREE.MeshLambertMaterial({ map: texFolhas, transparent: true, alphaTest: 0.5 });
+
+        // --- 3. CONTROLES E ENTRADAS ---
+        let yaw = 0, pitch = 0;
+        let isPointerDown = false;
+        let prevPointer = { x: 0, y: 0 };
+        const keys = { w: false, a: false, s: false, d: false, space: false };
+        const joystickInput = { x: 0, y: 0 };
+
+        let playerVelocity = new THREE.Vector3();
+        const GRAVITY = 28.0;
+        const JUMP_FORCE = 10.5;
+        let isGrounded = false;
+        const PLAYER_HEIGHT = 1.65; // Altura estável dos olhos do Steve
+
+        camera.position.set(0, 12, 0);
+
+        window.addEventListener('pointerdown', (e) => {
+            if (e.target.closest('#joystick-zone') || e.target.id === 'jump-btn') return;
+            isPointerDown = true;
+            prevPointer = { x: e.clientX, y: e.clientY };
+        });
+        window.addEventListener('pointermove', (e) => {
+            if (!isPointerDown) return;
+            const dx = e.clientX - prevPointer.x;
+            const dy = e.clientY - prevPointer.y;
+            yaw -= dx * 0.004;
+            pitch = Math.max(-Math.PI/2.05, Math.min(Math.PI/2.05, pitch - dy * 0.004));
+            camera.rotation.set(0,0,0);
+            camera.rotation.y = yaw;
+            camera.rotation.x = pitch;
+            camera.rotation.order = "YXZ";
+            prevPointer = { x: e.clientX, y: e.clientY };
+        });
+        window.addEventListener('pointerup', () => isPointerDown = false);
+
+        document.addEventListener('keydown', (e) => {
+            const k = e.key.toLowerCase();
+            if(k === ' ') keys.space = true;
+            if(k in keys) keys[k] = true;
+        });
+        document.addEventListener('keyup', (e) => {
+            const k = e.key.toLowerCase();
+            if(k === ' ') keys.space = false;
+            if(k in keys) keys[k] = false;
+        });
+
+        // --- 4. GERAÇÃO DO MUNDO ---
+        const blockGeometry = new THREE.BoxGeometry(1, 1, 1);
+        const worldBlocks = new Map();
+        const chunkSize = 16;
+
+        // Função de ruído matemático contínuo (sem saltos)
+        function getTerrainHeight(x, z) {
+            return (Math.sin(x * 0.07) * Math.cos(z * 0.07) * 3.5) + 5;
+        }
+
+        function spawnBlock(x, y, z, material, type) {
+            const key = `${x},${y},${z}`;
+            if (worldBlocks.has(key)) return;
+
+            const mesh = new THREE.Mesh(blockGeometry, material);
+            mesh.position.set(x, y, z);
+            scene.add(mesh);
+            worldBlocks.set(key, { mesh: mesh, type: type, x: x, y: y, z: z });
+        }
+
+        function generateChunk(cx, cz) {
+            for (let x = 0; x < chunkSize; x++) {
+                for (let z = 0; z < chunkSize; z++) {
+                    const wx = cx * chunkSize + x;
+                    const wz = cz * chunkSize + z;
+                    const heightValue = getTerrainHeight(wx, wz);
+                    const baseHeight = Math.floor(heightValue);
+
+                    spawnBlock(wx, baseHeight, wz, matGramaCubo, 'grass');
+                    
+                    for(let y = baseHeight - 1; y >= baseHeight - 2; y--) {
+                        spawnBlock(wx, y, wz, matTerra, 'dirt');
+                    }
+
+                    if (x === 6 && z === 6 && Math.random() < 0.25) {
+                        for(let h = 1; h <= 4; h++) spawnBlock(wx, baseHeight + h, wz, matTronco, 'wood');
+                        for(let lx = -1; lx <= 1; lx++) {
+                            for(let lz = -1; lz <= 1; lz++) {
+                                spawnBlock(wx + lx, baseHeight + 4, wz + lz, matFolhas, 'leaves');
+                                spawnBlock(wx + lx, baseHeight + 5, wz + lz, matFolhas, 'leaves');
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- 5. QUEBRAR E COLOCAR BLOCOS ---
+        const raycaster = new THREE.Raycaster();
+        const mouseCenter = new THREE.Vector2(0, 0);
+
+        function handleBlockInteraction(isRightClick) {
+            raycaster.setFromCamera(mouseCenter, camera);
+            const meshes = Array.from(worldBlocks.values()).map(b => b.mesh);
+            const intersects = raycaster.intersectObjects(meshes);
+
+            if (intersects.length > 0 && intersects[0].distance < 6) {
+                const hit = intersects[0];
+                const blockMesh = hit.object;
+
+                if (!isRightClick) {
+                    for (let [key, value] of worldBlocks.entries()) {
+                        if (value.mesh === blockMesh) {
+                            scene.remove(blockMesh);
+                            blockMesh.geometry.dispose();
+                            worldBlocks.delete(key);
+                            break;
+                        }
+                    }
+                } else {
+                    const normal = hit.face.normal.clone();
+                    normal.transformDirection(blockMesh.matrixWorld);
+                    
+                    const newX = Math.round(blockMesh.position.x + normal.x);
+                    const newY = Math.round(blockMesh.position.y + normal.y);
+                    const newZ = Math.round(blockMesh.position.z + normal.z);
+
+                    spawnBlock(newX, newY, newZ, matTerra, 'dirt');
+                }
+            }
+        }
+
+        window.addEventListener('mousedown', (e) => {
+            if (e.button === 0) handleBlockInteraction(false);
+            if (e.button === 2) handleBlockInteraction(true);
+        });
+        window.addEventListener('contextmenu', e => e.preventDefault());
+
+        // --- 6. INTERFACE ANALÓGICO ---
+        const zone = document.getElementById('joystick-zone');
+        const knob = document.getElementById('joystick-knob');
+        let joyActive = false;
+
+        zone.addEventListener('pointerdown', () => { joyActive = true; });
+        window.addEventListener('pointermove', (e) => {
+            if (!joyActive) return;
+            const rect = zone.getBoundingClientRect();
+            const cx = rect.left + rect.width / 2;
+            const cy = rect.top + rect.height / 2;
+            let dx = e.clientX - cx;
+            let dy = e.clientY - cy;
+            const dist = Math.sqrt(dx*dx + dy*dy);
+            const maxR = rect.width / 2 - 20;
+            if(dist > maxR) { dx = (dx/dist)*maxR; dy = (dy/dist)*maxR; }
+            knob.style.transform = `translate(${dx}px, ${dy}px)`;
+            joystickInput.x = dx / maxR;
+            joystickInput.y = dy / maxR;
+        });
+        window.addEventListener('pointerup', () => {
+            joyActive = false;
+            knob.style.transform = 'translate(0px,0px)';
+            joystickInput.x = 0; joystickInput.y = 0;
+        });
+
+        document.getElementById('jump-btn').addEventListener('pointerdown', () => { 
+            if(isGrounded) { playerVelocity.y = JUMP_FORCE; isGrounded = false; } 
+        });
+
+        // --- 7. LUZES ---
+        const lightAmbient = new THREE.AmbientLight(0xffffff, 0.85); scene.add(lightAmbient);
+        const lightDir = new THREE.DirectionalLight(0xffffff, 0.35); lightDir.position.set(20, 40, 10); scene.add(lightDir);
+
+        // --- 8. LOOP PRINCIPAL COM RESOLUÇÃO DO "PULA-PULA" ---
+        const clock = new THREE.Clock();
+        let lastFpsUpdate = 0; let frames = 0;
+
+        generateChunk(0, 0); generateChunk(-1, 0); generateChunk(0, -1); generateChunk(-1, -1);
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const delta = Math.min(clock.getDelta(), 0.1);
+
+            frames++;
+            if (clock.getElapsedTime() - lastFpsUpdate > 1.0) {
+                document.getElementById('fps').innerText = frames;
+                frames = 0; lastFpsUpdate = clock.getElapsedTime();
+            }
+
+            // Mover câmera relativo à rotação horizontal
+            const camForward = new THREE.Vector3();
+            camera.getWorldDirection(camForward);
+            camForward.y = 0; camForward.normalize();
+
+            const camRight = new THREE.Vector3();
+            camRight.crossVectors(camera.up, camForward).normalize().negate();
+
+            const moveVec = new THREE.Vector3(0,0,0);
+            if (keys.w) moveVec.add(camForward);
+            if (keys.s) moveVec.sub(camForward);
+            if (keys.a) moveVec.sub(camRight);
+            if (keys.d) moveVec.add(camRight);
+
+            if (Math.abs(joystickInput.x) > 0.1 || Math.abs(joystickInput.y) > 0.1) {
+                moveVec.addScaledVector(camForward, -joystickInput.y);
+                moveVec.addScaledVector(camRight, joystickInput.x);
+            }
+            if(moveVec.lengthSq() > 0) moveVec.normalize();
+
+            // Aplica movimento horizontal estável
+            camera.position.x += moveVec.x * 7.2 * delta;
+            camera.position.z += moveVec.z * 7.2 * delta;
+
+            // --- RESOLUÇÃO DO CONFLITO DE ALTURA (A DETECÇÃO FLUIDA) ---
+            playerVelocity.y -= GRAVITY * delta;
+            camera.position.y += playerVelocity.y * delta;
+
+            // 1. Procurar se existe algum bloco customizado colocado pelo jogador logo abaixo dele
+            const pX = Math.round(camera.position.x);
+            const pZ = Math.round(camera.position.z);
+            let highestFloor = -999;
+
+            // Faz uma varredura rápida nos blocos próximos para encontrar superfícies sólidas
+            for (let [key, block] of worldBlocks.entries()) {
+                if (Math.abs(camera.position.x - block.x) < 0.6 && Math.abs(camera.position.z - block.z) < 0.6) {
+                    // Se o jogador estiver acima deste bloco, considera-o como chão potencial
+                    const blockTop = block.y + 0.5;
+                    if (blockTop > highestFloor && (camera.position.y - PLAYER_HEIGHT) >= block.y - 0.5) {
+                        highestFloor = blockTop;
+                    }
+                }
+            }
+
+            // 2. Se não houver nenhum bloco artificial próximo, usa a altura nativa em decimal puro do terreno matemático
+            const naturalTerrain = getTerrainHeight(camera.position.x, camera.position.z) + 0.5;
+            const finalFloorHeight = Math.max(highestFloor, naturalTerrain);
+
+            // 3. Aplica a colisão física fluida (Sem pular e sem tremer)
+            if (camera.position.y <= finalFloorHeight + PLAYER_HEIGHT) {
+                camera.position.y = finalFloorHeight + PLAYER_HEIGHT;
+                playerVelocity.y = 0;
+                isGrounded = true;
+                
+                if (keys.space) {
+                    playerVelocity.y = JUMP_FORCE;
+                    isGrounded = false;
+                }
+            } else {
+                isGrounded = false;
+            }
+
+            document.getElementById('pos').innerText = `${Math.floor(camera.position.x)}, ${Math.floor(camera.position.z)}`;
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+    </script>
+</body>
+</html>
+
+<
